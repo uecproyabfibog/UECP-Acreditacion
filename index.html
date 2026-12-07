@@ -260,6 +260,7 @@
 .imp-estado{margin-top:12px;padding:14px;border-radius:10px;background:#eef3fa;font-weight:800;font-size:18px}
 .imp-estado.activo{background:#e5f5ea;color:#1b7f3b}.imp-estado.pausa{background:#fff4dc;color:#9a6200}
 .st-print{display:block;page-break-after:always;break-after:page}
+.imp-fila{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid #eef0f3}.btn.mini{padding:4px 10px;font-size:13px}
 </style>
 </head>
 <body>
@@ -468,7 +469,7 @@
 <div id="estacion-imp" class="oculto">
   <div class="caja">
     <h1>Impresora de stickers</h1>
-    <p class="nota">Deje esta ventana abierta y visible en el computador que tiene la NIIMBOT conectada. Cuando alguien toque «Imprimir en la impresora de la mesa» en su celular, el sticker sale solo aquí.</p>
+    <p class="nota">Deje esta ventana abierta en el computador que tiene la NIIMBOT conectada (puede quedar detrás de otras ventanas, pero no la minimice ni cierre esta pestaña). Cuando alguien toque «Imprimir en la impresora de la mesa» en su celular, el sticker sale solo aquí.</p>
     <div class="imp-estado" id="imp-estado">Conectando…</div>
     <div class="acciones" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
       <button class="btn" id="imp-pausa">Pausar</button>
@@ -974,6 +975,7 @@ function prendaConTalla(p) {
 function avisoTalla(p) {
   const s = prendaConTalla(p);
   if (!s) return '';
+  if (!p.talla && p.estados && p.estados[s.col] === s.hecho) return '';      // ya recibió el hoodie: no se vuelve a pedir la talla
   const dato = s.extra || 'Talla';
   if (p.talla) return '<div class="talla-ok">' + esc(dato) + ': <b>' + esc(p.talla) + '</b></div>';
   return '<div class="alerta ambar">FALTA LA ' + esc(dato.toUpperCase()) + '<div class="sub">Pregúntele su talla y tóquela (queda guardada en Inscritos)</div>' +
@@ -1779,17 +1781,37 @@ window.addEventListener('afterprint', () => { $('#zona-impresion').innerHTML = '
 
 /* ─── Modo impresora: la página abierta en el PC que tiene la NIIMBOT por USB imprime sola lo que piden los celulares ─── */
 const IMP = { pausa: false, ocupado: false, hechos: {}, hist: [] };
+const PRUEBA_IMP = () => ({ id: evento().codigo + 'PRUEBA', nombre: 'María Alejandra Rodríguez Castañeda', principal: 'Inscrito', color: 'Rojo', talla: 'M', escarapelaId: 'ROJ-000' });
 function estacionImpresora() {
   $('#app').classList.add('oculto');
   $('#estacion-imp').classList.remove('oculto');
   document.title = 'Impresora · ' + evento().codigo;
   $('#imp-pausa').onclick = () => { IMP.pausa = !IMP.pausa; $('#imp-pausa').textContent = IMP.pausa ? 'Reanudar' : 'Pausar'; revisarImpresora(); };
-  $('#imp-prueba').onclick = () => imprimirStickers([{ id: evento().codigo + 'PRUEBA', nombre: 'María Alejandra Rodríguez Castañeda', principal: 'Inscrito', escarapelaId: 'ROJ-000' }]);
+  $('#imp-prueba').onclick = () => imprimirStickers([PRUEBA_IMP()]);
   revisarImpresora();
-  setInterval(revisarImpresora, 3000);
+  relojImpresora(revisarImpresora, 3000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) revisarImpresora(); });
+}
+/**
+ * Reloj de la impresora. Chrome frena los relojes de una ventana que queda detrás de otra (en las pruebas: casi un minuto de espera);
+ * el de un «worker» no se frena, así los pedidos se revisan cada 3 segundos aunque la ventana no esté al frente.
+ */
+function relojImpresora(fn, ms) {
+  try {
+    const w = new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},' + ms + ')'], { type: 'text/javascript' })));
+    w.onmessage = () => fn();
+    w.onerror = () => setInterval(fn, ms);
+  } catch (e) { setInterval(fn, ms); }
 }
 const horaCorta = () => { const d = new Date(); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); };
 function estadoImpresora(txt, cls) { const e = $('#imp-estado'); e.textContent = txt; e.className = 'imp-estado ' + (cls || ''); }
+function pintarHistImpresora() {
+  $('#imp-hist').innerHTML = IMP.hist.length ? IMP.hist.map((x, i) => '<div class="imp-fila"><span>' + esc(x.hora + ' · ' + x.p.nombre + (x.p.escarapelaId ? ' · ' + x.p.escarapelaId : '')) +
+    '</span><button class="btn sec mini" data-reimp="' + i + '">Reimprimir</button></div>').join('') : 'Aún ninguno.';
+  $('#imp-hist').querySelectorAll('[data-reimp]').forEach(b => b.onclick = () => {
+    b.disabled = true; imprimirStickers([IMP.hist[+b.dataset.reimp].p]).finally(() => { b.disabled = false; });
+  });
+}
 function revisarImpresora() {
   if (IMP.pausa) return estadoImpresora('En pausa: no imprime', 'pausa');
   if (IMP.ocupado) return;
@@ -1799,23 +1821,41 @@ function revisarImpresora() {
     const lista = r.lista.filter(p => !(IMP.hechos[p.id] && ahora - IMP.hechos[p.id] < 60000));   // no repetir mientras la hoja confirma
     if (!lista.length) return estadoImpresora('Lista · esperando pedidos (' + horaCorta() + ')', 'activo');
     estadoImpresora('Imprimiendo ' + lista.length + ' sticker(s)…', 'activo');
-    imprimirStickers(lista);
     lista.forEach(p => IMP.hechos[p.id] = ahora);
-    return llamar('impresos', { ids: lista.map(p => p.id), estacion: E.estacion || 'Impresora' }).then(() => {
-      IMP.hist = lista.map(p => horaCorta() + ' · ' + p.nombre + (p.escarapelaId ? ' · ' + p.escarapelaId : '')).concat(IMP.hist).slice(0, 15);
-      $('#imp-hist').innerHTML = IMP.hist.map(esc).join('<br>');
-      estadoImpresora('Lista · ' + lista.length + ' impreso(s)', 'activo');
-    });
+    return imprimirStickers(lista)
+      .then(() => llamar('impresos', { ids: lista.map(p => p.id), estacion: E.estacion || 'Impresora' }))
+      .then(() => {
+        IMP.hist = lista.map(p => ({ hora: horaCorta(), p: p })).concat(IMP.hist).slice(0, 15);
+        pintarHistImpresora();
+        estadoImpresora('Lista · ' + lista.length + ' impreso(s)', 'activo');
+      });
   }).catch(err => estadoImpresora('Sin conexión con la hoja: ' + err.message, 'pausa'))
     .finally(() => { IMP.ocupado = false; });
 }
-/** Todos los stickers pendientes en una sola impresión (una página de 30 × 50 mm por sticker). */
+/**
+ * Imprime los stickers (una página de 30 × 50 mm por sticker) en un marco aparte que se arma desde cero cada vez.
+ * Solo manda a la impresora cuando las imágenes ya están cargadas: así nunca sale en blanco ni con el sticker anterior.
+ */
 function imprimirStickers(lista) {
-  const st = E.cfg.sticker || { ancho_mm: 30, alto_mm: 50 };
-  $('#estilo-etiqueta').textContent = '@page { size: ' + st.ancho_mm + 'mm ' + st.alto_mm + 'mm; margin: 0; }\n' +
-    '.st-print { width: ' + st.ancho_mm + 'mm; height: ' + st.alto_mm + 'mm; }\n@media print { html, body { width: ' + st.ancho_mm + 'mm; } }';
-  $('#zona-impresion').innerHTML = lista.map(p => '<img class="st-print" src="' + dibujarSticker(p).toDataURL('image/png') + '" alt="">').join('');
-  window.print();
+  const st = E.cfg.sticker || { ancho_mm: 30, alto_mm: 50 }, w = st.ancho_mm + 'mm', h = st.alto_mm + 'mm';
+  const viejo = document.getElementById('marco-impresion');
+  if (viejo) viejo.remove();
+  const f = document.createElement('iframe');
+  f.id = 'marco-impresion';
+  f.setAttribute('aria-hidden', 'true');
+  f.style.cssText = 'position:absolute;left:-10000px;top:0;width:' + w + ';height:' + h + ';border:0;visibility:hidden';
+  document.body.appendChild(f);
+  const d = f.contentWindow.document;
+  d.open();
+  d.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>@page{size:' + w + ' ' + h + ';margin:0}html,body{margin:0;padding:0;background:#fff}' +
+    'img{display:block;width:' + w + ';height:' + h + ';break-after:page;page-break-after:always}img:last-child{break-after:auto;page-break-after:auto}</style></head><body>' +
+    lista.map(p => '<img alt="" data-id="' + esc(p.id) + '" src="' + dibujarSticker(p).toDataURL('image/png') + '">').join('') + '</body></html>');
+  d.close();
+  const lista_ = Array.from(d.images);
+  const cargada = i => i.complete && i.naturalWidth ? Promise.resolve() : new Promise(ok => { i.onload = i.onerror = () => ok(); });
+  return Promise.all(lista_.map(i => cargada(i).then(() => i.decode ? i.decode().catch(() => {}) : null)))
+    .then(() => new Promise(ok => requestAnimationFrame(() => setTimeout(ok, 120))))     // un cuadro más para que quede dibujado
+    .then(() => { f.contentWindow.focus(); f.contentWindow.print(); });
 }
 
 $('#btn-salir').onclick = salir;
